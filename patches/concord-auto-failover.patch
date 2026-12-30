@@ -1,0 +1,1502 @@
+diff --git a/crates/api/src/control/config.rs b/crates/api/src/control/config.rs
+index ce7b01a..f43dbbf 100644
+--- a/crates/api/src/control/config.rs
++++ b/crates/api/src/control/config.rs
+@@ -63,6 +63,12 @@ fn core_options(options: Options) -> CoreOptions {
+         memory_limit: options.memory_limit,
+         memory_safety_margin: options.memory_safety_margin,
+         memory_report_only: options.memory_report_only,
++        auto_failover: options.auto_failover,
++        failover_interval: options.failover_interval,
++        failover_max_failed: options.failover_max_failed,
++        failover_timeout: options.failover_timeout,
++        failover_strategy: options.failover_strategy,
++        failover_close_connections: options.failover_close_connections,
+     }
+ }
+ 
+diff --git a/crates/common/src/options.rs b/crates/common/src/options.rs
+index 51e2843..cd6197c 100644
+--- a/crates/common/src/options.rs
++++ b/crates/common/src/options.rs
+@@ -40,6 +40,12 @@ pub struct CoreOptions {
+     pub memory_limit: Option<u64>,
+     pub memory_safety_margin: Option<u64>,
+     pub memory_report_only: Option<bool>,
++    pub auto_failover: Option<bool>,
++    pub failover_interval: Option<u32>,
++    pub failover_max_failed: Option<u32>,
++    pub failover_timeout: Option<u32>,
++    pub failover_strategy: Option<String>,
++    pub failover_close_connections: Option<bool>,
+ }
+ 
+ impl CoreOptions {
+diff --git a/crates/engine/src/accepted.rs b/crates/engine/src/accepted.rs
+index 7928203..746e90b 100644
+--- a/crates/engine/src/accepted.rs
++++ b/crates/engine/src/accepted.rs
+@@ -255,6 +255,18 @@ struct SavedOptions {
+     memory_safety_margin: Option<u64>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     memory_report_only: Option<bool>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    auto_failover: Option<bool>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failover_interval: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failover_max_failed: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failover_timeout: Option<u32>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failover_strategy: Option<String>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    failover_close_connections: Option<bool>,
+ }
+ 
+ #[derive(Serialize, Deserialize)]
+diff --git a/crates/engine/src/engine.rs b/crates/engine/src/engine.rs
+index b4510e4..49e836b 100644
+--- a/crates/engine/src/engine.rs
++++ b/crates/engine/src/engine.rs
+@@ -236,6 +236,7 @@ pub struct Engine {
+     pub(super) lifetime: Arc<Lifetime>,
+     pub(crate) pressure: Arc<PressureArbiter>,
+     pub(crate) watchdog: MemoryWatchdog,
++    pub(crate) failover: crate::failover::FailoverMonitor,
+     pub(super) cli_watchdog: ArcSwap<CoreOptions>,
+     #[cfg(any(test, feature = "test-support"))]
+     pub(crate) pause_after_setup_read_before_prepare: StdMutex<
+@@ -399,6 +400,7 @@ impl Engine {
+             lifetime,
+             pressure,
+             watchdog,
++            failover: crate::failover::FailoverMonitor::new(owner.clone(), own.clone()),
+             cli_watchdog: ArcSwap::from_pointee(startup_options),
+             #[cfg(any(test, feature = "test-support"))]
+             pause_after_setup_read_before_prepare: StdMutex::new(None),
+@@ -624,6 +626,7 @@ impl Engine {
+         if let Some(outbounds) = self.outbounds() {
+             outbounds.network_changed();
+         }
++        self.failover.notify_network_changed();
+     }
+ 
+     /// `handleResetNetwork`: connections over a network the device has left would
+diff --git a/crates/engine/src/engine/lifecycle.rs b/crates/engine/src/engine/lifecycle.rs
+index 5b31ef5..2f943ed 100644
+--- a/crates/engine/src/engine/lifecycle.rs
++++ b/crates/engine/src/engine/lifecycle.rs
+@@ -97,6 +97,7 @@ impl Engine {
+         // can take the config.
+         let teardown = teardown;
+         self.watchdog.stop();
++        self.failover.stop();
+         self.shared.mesh.halt();
+         self.set_running(false);
+         self.mitm.shutdown().await;
+diff --git a/crates/engine/src/engine/reconcile.rs b/crates/engine/src/engine/reconcile.rs
+index 866e806..5a2f5dc 100644
+--- a/crates/engine/src/engine/reconcile.rs
++++ b/crates/engine/src/engine/reconcile.rs
+@@ -203,6 +203,7 @@ impl Engine {
+             }
+             self.reconcile_listeners(applied).await;
+             self.sync_watchdog(applied);
++            self.sync_failover();
+         }
+         self.reset_resolver_connections();
+         self.route.reset(self.is_running());
+@@ -223,6 +224,7 @@ impl Engine {
+     /// The caller holds `state`.
+     pub(super) async fn stop_admitted(&self) {
+         self.watchdog.stop();
++        self.failover.stop();
+         self.shared.mesh.halt();
+         self.set_running(false);
+         self.listeners.stop_all(&self.own).await;
+diff --git a/crates/engine/src/engine/update.rs b/crates/engine/src/engine/update.rs
+index 7117072..19f84b7 100644
+--- a/crates/engine/src/engine/update.rs
++++ b/crates/engine/src/engine/update.rs
+@@ -140,6 +140,26 @@ pub(crate) fn merge_onto(mut current: CoreOptions, options: &CoreOptions) -> Cor
+     if options.memory_report_only.is_some() {
+         current.memory_report_only = options.memory_report_only;
+     }
++    if options.auto_failover.is_some() {
++        current.auto_failover = options.auto_failover;
++    }
++    if options.failover_interval.is_some() {
++        current.failover_interval = options.failover_interval;
++    }
++    if options.failover_max_failed.is_some() {
++        current.failover_max_failed = options.failover_max_failed;
++    }
++    if options.failover_timeout.is_some() {
++        current.failover_timeout = options.failover_timeout;
++    }
++    if options.failover_strategy.is_some() {
++        current
++            .failover_strategy
++            .clone_from(&options.failover_strategy);
++    }
++    if options.failover_close_connections.is_some() {
++        current.failover_close_connections = options.failover_close_connections;
++    }
+     current
+ }
+ 
+@@ -236,8 +256,19 @@ impl Engine {
+         let watchdog = self.watchdog.prepare(config);
+         self.watchdog.retire(&watchdog);
+         self.mitm.set_trusted_ca(merged.mitm_trusted_ca.clone());
++        let failover_config = self
++            .is_running()
++            .then(|| crate::failover::FailoverConfig::from_options(&merged));
+         self.install_merged_options(merged);
+         self.watchdog.start(watchdog);
++        self.failover.sync(failover_config);
++    }
++
++    pub(super) fn sync_failover(&self) {
++        let config = self.is_running().then(|| {
++            crate::failover::FailoverConfig::from_options(&self.shared.options.current.load())
++        });
++        self.failover.sync(config);
+     }
+ 
+     pub(super) fn watchdog_config_for_options(
+@@ -559,6 +590,9 @@ impl Engine {
+             let post_commit = self
+                 .mitm
+                 .commit_apply_locked(prepared_mitm, merged_options.mitm_trusted_ca.clone());
++            let next_failover = self
++                .is_running()
++                .then(|| crate::failover::FailoverConfig::from_options(&merged_options));
+             self.install_merged_options(merged_options);
+             let retiring = state.as_ref().map(|old| old.stop.clone());
+             globals.put_in_force(&self.shared);
+@@ -574,6 +608,8 @@ impl Engine {
+             }
+             *accepted = target;
+             self.watchdog.start(watchdog);
++            self.failover.sync(next_failover);
++            self.failover.notify_network_changed();
+             if let Some(line) = &host_credential {
+                 self.set_host_credential(line);
+             }
+diff --git a/crates/engine/src/failover.rs b/crates/engine/src/failover.rs
+new file mode 100644
+index 0000000..f2b1822
+--- /dev/null
++++ b/crates/engine/src/failover.rs
+@@ -0,0 +1,982 @@
++use std::collections::{HashMap, HashSet};
++use std::net::SocketAddr;
++use std::sync::{Arc, Mutex as StdMutex, Weak};
++use std::time::Duration;
++
++use concord_common::sync::lock;
++use concord_common::{
++    Address, CoreOptions, FlowMeta, InboundInfo, InboundKind, Network, Origin, OutboundKind, Tasks,
++    TestUrl, TunnelMode,
++};
++use concord_group::health::NOT_ALIVE;
++use concord_group::{Group, Leaf, Node, Outbounds, Outcome, Policy, StatusRanges};
++use futures_util::stream::{FuturesUnordered, StreamExt};
++use tokio::sync::Notify;
++use tokio::time::Instant;
++use tokio_util::sync::CancellationToken;
++
++use crate::Engine;
++
++pub(crate) const DEFAULT_FAILOVER_INTERVAL_SECS: u32 = 15;
++pub(crate) const DEFAULT_FAILOVER_MAX_FAILED: u32 = 2;
++pub(crate) const DEFAULT_FAILOVER_TIMEOUT_MS: u32 = 4000;
++
++const MIN_INTERVAL_SECS: u32 = 5;
++const MAX_INTERVAL_SECS: u32 = 300;
++const MIN_MAX_FAILED: u32 = 1;
++const MAX_MAX_FAILED: u32 = 10;
++const MIN_TIMEOUT_MS: u32 = 1000;
++const MAX_TIMEOUT_MS: u32 = 15000;
++
++const ACTIVE_PROBE_CONCURRENCY: usize = 8;
++const CANDIDATE_CONCURRENCY: usize = 16;
++const SEQUENTIAL_BATCH_SIZE: usize = 4;
++const PASSIVE_COOLDOWN: Duration = Duration::from_secs(3);
++const NETWORK_SETTLE_DELAY: Duration = Duration::from_millis(1500);
++const MAX_BACKOFF_SECS: u64 = 60;
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub(crate) enum FailoverStrategy {
++    #[default]
++    Fastest,
++    Sequential,
++}
++
++impl FailoverStrategy {
++    pub(crate) fn parse(text: Option<&str>) -> Self {
++        match text.map(str::trim) {
++            Some(value) if value.eq_ignore_ascii_case("sequential") => Self::Sequential,
++            _ => Self::Fastest,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct FailoverConfig {
++    pub enabled: bool,
++    pub interval: Duration,
++    pub max_failed: u32,
++    pub timeout: Duration,
++    pub strategy: FailoverStrategy,
++    pub close_connections: bool,
++}
++
++impl FailoverConfig {
++    pub(crate) fn from_options(options: &CoreOptions) -> Self {
++        let enabled = options.auto_failover.unwrap_or(false);
++        let interval_secs = options
++            .failover_interval
++            .filter(|&v| v > 0)
++            .unwrap_or(DEFAULT_FAILOVER_INTERVAL_SECS)
++            .clamp(MIN_INTERVAL_SECS, MAX_INTERVAL_SECS);
++        let max_failed = options
++            .failover_max_failed
++            .filter(|&v| v > 0)
++            .unwrap_or(DEFAULT_FAILOVER_MAX_FAILED)
++            .clamp(MIN_MAX_FAILED, MAX_MAX_FAILED);
++        let timeout_ms = options
++            .failover_timeout
++            .filter(|&v| v > 0)
++            .unwrap_or(DEFAULT_FAILOVER_TIMEOUT_MS)
++            .clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS);
++        Self {
++            enabled,
++            interval: Duration::from_secs(u64::from(interval_secs)),
++            max_failed,
++            timeout: Duration::from_millis(u64::from(timeout_ms)),
++            strategy: FailoverStrategy::parse(options.failover_strategy.as_deref()),
++            close_connections: options.failover_close_connections.unwrap_or(true),
++        }
++    }
++}
++
++struct Running {
++    config: FailoverConfig,
++    stop: CancellationToken,
++    network_wake: Arc<Notify>,
++}
++
++pub(crate) struct FailoverMonitor {
++    engine: Weak<Engine>,
++    tasks: Tasks,
++    slot: StdMutex<Option<Running>>,
++}
++
++impl FailoverMonitor {
++    pub(crate) fn new(engine: Weak<Engine>, tasks: Tasks) -> Self {
++        Self {
++            engine,
++            tasks,
++            slot: StdMutex::new(None),
++        }
++    }
++
++    pub(crate) fn sync(&self, config: Option<FailoverConfig>) {
++        let desired = config.filter(|cfg| cfg.enabled);
++        let mut slot = lock(&self.slot);
++        if slot.as_ref().map(|running| running.config) == desired {
++            return;
++        }
++        if let Some(previous) = slot.take() {
++            previous.stop.cancel();
++        }
++        if let Some(cfg) = desired {
++            let stop = CancellationToken::new();
++            let network_wake = Arc::new(Notify::new());
++            self.tasks.spawn_to_end(run_loop(
++                self.engine.clone(),
++                cfg,
++                stop.clone(),
++                Arc::clone(&network_wake),
++            ));
++            *slot = Some(Running {
++                config: cfg,
++                stop,
++                network_wake,
++            });
++        }
++    }
++
++    pub(crate) fn stop(&self) {
++        if let Some(previous) = lock(&self.slot).take() {
++            previous.stop.cancel();
++        }
++    }
++
++    pub(crate) fn notify_network_changed(&self) {
++        if let Some(running) = lock(&self.slot).as_ref() {
++            running.network_wake.notify_one();
++        }
++    }
++}
++
++struct ActiveGuard {
++    current: Option<Arc<Outbounds>>,
++}
++
++impl ActiveGuard {
++    fn new() -> Self {
++        Self { current: None }
++    }
++
++    fn bind(&mut self, next: Option<Arc<Outbounds>>) {
++        let same = match (&self.current, &next) {
++            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
++            (None, None) => true,
++            _ => false,
++        };
++        if same {
++            return;
++        }
++        if let Some(old) = self.current.take() {
++            old.set_failover_active(false);
++        }
++        if let Some(outbounds) = next {
++            outbounds.set_failover_active(true);
++            self.current = Some(outbounds);
++        }
++    }
++}
++
++impl Drop for ActiveGuard {
++    fn drop(&mut self) {
++        if let Some(old) = self.current.take() {
++            old.set_failover_active(false);
++        }
++    }
++}
++
++fn dummy_flow() -> FlowMeta {
++    FlowMeta {
++        dscp: 0,
++        network: Network::Tcp,
++        inbound: InboundInfo::new(InboundKind::Inner),
++        src: SocketAddr::from(([0, 0, 0, 0], 0)),
++        dst: Address::new("", 0),
++    }
++}
++
++pub(crate) fn is_builtin_non_proxy(kind: OutboundKind) -> bool {
++    matches!(
++        kind,
++        OutboundKind::Direct
++            | OutboundKind::Reject
++            | OutboundKind::RejectDrop
++            | OutboundKind::Compatible
++            | OutboundKind::Pass
++            | OutboundKind::PassRule
++            | OutboundKind::Dns
++            | OutboundKind::Rematch
++    )
++}
++
++#[derive(Default)]
++struct LoopState {
++    fail_counts: HashMap<String, (String, u32)>,
++    last_passive_check: HashMap<String, Instant>,
++    last_outbounds_ptr: usize,
++    last_epoch: u64,
++    all_dead_streak: u32,
++}
++
++impl LoopState {
++    fn reset_for_runtime(&mut self, outbounds: &Arc<Outbounds>) {
++        let ptr = Arc::as_ptr(outbounds) as usize;
++        let epoch = outbounds.network_epoch();
++        if ptr != self.last_outbounds_ptr || epoch != self.last_epoch {
++            self.fail_counts.clear();
++            self.last_passive_check.clear();
++            self.all_dead_streak = 0;
++            self.last_outbounds_ptr = ptr;
++            self.last_epoch = epoch;
++        }
++    }
++
++    fn effective_interval(&self, base: Duration) -> Duration {
++        let shift = self.all_dead_streak.min(2);
++        let scaled = base.saturating_mul(1u32 << shift);
++        let cap = base.max(Duration::from_secs(MAX_BACKOFF_SECS));
++        scaled.min(cap)
++    }
++}
++
++async fn run_loop(
++    weak_engine: Weak<Engine>,
++    config: FailoverConfig,
++    stop: CancellationToken,
++    network_wake: Arc<Notify>,
++) {
++    let mut active = ActiveGuard::new();
++    let mut state = LoopState::default();
++
++    if let Some(engine) = weak_engine.upgrade() {
++        active.bind(engine.outbounds());
++    }
++
++    loop {
++        let wait_duration = state.effective_interval(config.interval);
++        let observed = weak_engine.upgrade().and_then(|engine| engine.outbounds());
++        active.bind(observed.clone());
++
++        let hints = async {
++            match &observed {
++                Some(outbounds) => outbounds.take_failover_hints().await,
++                None => std::future::pending().await,
++            }
++        };
++
++        let triggered: Option<Vec<Arc<str>>> = tokio::select! {
++            () = stop.cancelled() => return,
++            () = network_wake.notified() => {
++                state.fail_counts.clear();
++                state.last_passive_check.clear();
++                state.all_dead_streak = 0;
++                if let Some(engine) = weak_engine.upgrade() {
++                    active.bind(engine.outbounds());
++                }
++                tokio::select! {
++                    () = stop.cancelled() => return,
++                    () = tokio::time::sleep(NETWORK_SETTLE_DELAY) => {}
++                }
++                None
++            }
++            group_hints = hints => Some(group_hints),
++            () = tokio::time::sleep(wait_duration) => None,
++        };
++
++        let Some(engine) = weak_engine.upgrade() else {
++            return;
++        };
++        if !engine.is_running() {
++            continue;
++        }
++        let Some(outbounds) = engine.outbounds() else {
++            active.bind(None);
++            continue;
++        };
++        active.bind(Some(Arc::clone(&outbounds)));
++        state.reset_for_runtime(&outbounds);
++
++        run_check_cycle(&engine, &outbounds, config, triggered, &mut state, &stop).await;
++    }
++}
++
++struct TargetGroup {
++    group: Arc<Group>,
++    current_member_name: String,
++    current_member_is_group: bool,
++    leaf: Arc<Leaf>,
++    url: TestUrl,
++    expected: StatusRanges,
++    configured: bool,
++}
++
++fn collect_target_groups(
++    outbounds: &Arc<Outbounds>,
++    mode: TunnelMode,
++    default_url: &TestUrl,
++    targeted: Option<&HashSet<String>>,
++) -> Vec<TargetGroup> {
++    if mode == TunnelMode::Direct {
++        return Vec::new();
++    }
++    let flow = dummy_flow();
++    let mut candidates: Vec<Arc<Group>> = Vec::new();
++    let mut seen_names: HashSet<String> = HashSet::new();
++
++    if mode == TunnelMode::Global {
++        if let Some(global) = outbounds.group("GLOBAL") {
++            let mut cursor = global;
++            let mut chain = Vec::new();
++            for _ in 0..8 {
++                if !seen_names.insert(cursor.name().to_string()) {
++                    break;
++                }
++                let next_name = cursor.now(&flow);
++                let members = cursor.members();
++                let next_group = members.find(&next_name).and_then(|node| match node {
++                    Node::Group(g) => Some(Arc::clone(g)),
++                    Node::Leaf(_) => None,
++                });
++                chain.push(cursor);
++                match next_group {
++                    Some(g) => cursor = g,
++                    None => break,
++                }
++            }
++            // Innermost group first so parent groups stay untouched when a child recovers.
++            chain.reverse();
++            candidates = chain;
++        }
++    } else {
++        for group in outbounds.groups() {
++            if group.hidden() || group.name().as_ref() == "GLOBAL" {
++                continue;
++            }
++            if !matches!(
++                group.policy(),
++                Policy::Select { .. } | Policy::Fallback | Policy::UrlTest { .. }
++            ) {
++                continue;
++            }
++            if seen_names.insert(group.name().to_string()) {
++                candidates.push(Arc::clone(group));
++            }
++        }
++    }
++
++    let mut leaf_holders = Vec::new();
++    let mut group_holders = Vec::new();
++
++    for group in candidates {
++        if let Some(filter) = targeted
++            && !filter.contains(group.name().as_ref())
++        {
++            continue;
++        }
++        let current_name = group.now(&flow);
++        let members = group.members();
++        let Some(member_node) = members.find(&current_name) else {
++            continue;
++        };
++        let is_group = matches!(member_node, Node::Group(_));
++        let Some(leaf) = outbounds.preview_leaf(member_node) else {
++            continue;
++        };
++        if is_builtin_non_proxy(leaf.info().kind) {
++            continue;
++        }
++        let (url, expected, configured) = match group.policy() {
++            Policy::Select { .. } => (default_url.clone(), StatusRanges::default(), false),
++            _ => (group.url().clone(), group.expected().clone(), true),
++        };
++        let target = TargetGroup {
++            group,
++            current_member_name: current_name,
++            current_member_is_group: is_group,
++            leaf,
++            url,
++            expected,
++            configured,
++        };
++        if is_group {
++            group_holders.push(target);
++        } else {
++            leaf_holders.push(target);
++        }
++    }
++
++    leaf_holders.extend(group_holders);
++    leaf_holders
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum ProbeHealth {
++    Alive,
++    Dead,
++    NetworkChanged,
++}
++
++async fn run_check_cycle(
++    engine: &Arc<Engine>,
++    outbounds: &Arc<Outbounds>,
++    config: FailoverConfig,
++    passive_hints: Option<Vec<Arc<str>>>,
++    state: &mut LoopState,
++    stop: &CancellationToken,
++) {
++    let mode = engine.shared.tunnel.live().mode;
++    if mode == TunnelMode::Direct {
++        return;
++    }
++
++    let now = Instant::now();
++    let passive_filter = passive_hints.map(|hints| {
++        let mut allowed = HashSet::new();
++        for group_name in hints {
++            let name = group_name.to_string();
++            let cooled = state
++                .last_passive_check
++                .get(&name)
++                .is_none_or(|last| now.duration_since(*last) >= PASSIVE_COOLDOWN);
++            if cooled {
++                state.last_passive_check.insert(name.clone(), now);
++                allowed.insert(name);
++            }
++        }
++        allowed
++    });
++    if passive_filter.as_ref().is_some_and(HashSet::is_empty) {
++        return;
++    }
++    let is_passive = passive_filter.is_some();
++
++    let default_url = engine.shared.options.current.load().default_test_url();
++    let targets = collect_target_groups(outbounds, mode, &default_url, passive_filter.as_ref());
++    if targets.is_empty() {
++        return;
++    }
++
++    // Deduplicate active leaf probes within one cycle.
++    type ProbeKey = (usize, TestUrl, bool);
++    let mut unique_probes: Vec<(ProbeKey, Arc<Leaf>, TestUrl, StatusRanges, bool)> = Vec::new();
++    let mut seen_keys: HashSet<ProbeKey> = HashSet::new();
++    for target in &targets {
++        let key = (
++            Arc::as_ptr(&target.leaf) as usize,
++            target.url.clone(),
++            target.configured,
++        );
++        if seen_keys.insert(key.clone()) {
++            unique_probes.push((
++                key,
++                Arc::clone(&target.leaf),
++                target.url.clone(),
++                target.expected.clone(),
++                target.configured,
++            ));
++        }
++    }
++
++    let mut probe_results: HashMap<ProbeKey, ProbeHealth> = HashMap::new();
++    let mut in_flight = FuturesUnordered::new();
++    let mut iter = unique_probes.into_iter();
++
++    loop {
++        while in_flight.len() < ACTIVE_PROBE_CONCURRENCY {
++            let Some((key, leaf, url, expected, configured)) = iter.next() else {
++                break;
++            };
++            let ob = Arc::clone(outbounds);
++            let timeout = config.timeout;
++            in_flight.push(async move {
++                let node = Node::Leaf(Arc::clone(&leaf));
++                let health = match ob
++                    .probe_node(&node, &url, &expected, timeout, configured)
++                    .await
++                {
++                    None => ProbeHealth::NetworkChanged,
++                    Some(Outcome::Millis(_)) if leaf.health().alive_for(&url) => ProbeHealth::Alive,
++                    Some(_) => ProbeHealth::Dead,
++                };
++                (key, health)
++            });
++        }
++        if in_flight.is_empty() {
++            break;
++        }
++        tokio::select! {
++            () = stop.cancelled() => return,
++            Some((key, health)) = in_flight.next() => {
++                if health == ProbeHealth::NetworkChanged {
++                    return;
++                }
++                probe_results.insert(key, health);
++            }
++        }
++    }
++
++    let flow = dummy_flow();
++    let mut switched_any = false;
++    let mut all_dead_observed = false;
++    let mut healthy_observed = false;
++
++    for target in targets {
++        if stop.is_cancelled() {
++            return;
++        }
++        // Re-resolve parent groups if an inner group already recovered in this cycle.
++        if switched_any && target.current_member_is_group {
++            let current_name = target.group.now(&flow);
++            let members = target.group.members();
++            if let Some(member) = members.find(&current_name)
++                && let Some(new_leaf) = outbounds.preview_leaf(member)
++                && !Arc::ptr_eq(&new_leaf, &target.leaf)
++            {
++                state.fail_counts.remove(target.group.name().as_ref());
++                healthy_observed = true;
++                continue;
++            }
++        }
++
++        let key = (
++            Arc::as_ptr(&target.leaf) as usize,
++            target.url.clone(),
++            target.configured,
++        );
++        match probe_results.get(&key).copied() {
++            Some(ProbeHealth::Alive) => {
++                state.fail_counts.remove(target.group.name().as_ref());
++                healthy_observed = true;
++                continue;
++            }
++            Some(ProbeHealth::NetworkChanged) | None => continue,
++            Some(ProbeHealth::Dead) => {}
++        }
++
++        let group_name = target.group.name().to_string();
++        let count = match state.fail_counts.get(&group_name) {
++            Some((prev_member, prev_count)) if prev_member == &target.current_member_name => {
++                prev_count.saturating_add(1)
++            }
++            _ => 1,
++        };
++        let effective_count = if is_passive {
++            count.max(config.max_failed)
++        } else {
++            count
++        };
++        state
++            .fail_counts
++            .insert(group_name.clone(), (target.current_member_name.clone(), effective_count));
++
++        if effective_count < config.max_failed {
++            tracing::debug!(
++                "[Failover] group {:?}: {:?} probe failed ({effective_count}/{})",
++                target.group.name(),
++                target.current_member_name,
++                config.max_failed
++            );
++            continue;
++        }
++
++        match failover_group(engine, outbounds, &target, config, stop).await {
++            FailoverOutcome::Switched => {
++                state.fail_counts.remove(&group_name);
++                switched_any = true;
++                healthy_observed = true;
++            }
++            FailoverOutcome::AllDead => {
++                all_dead_observed = true;
++            }
++            FailoverOutcome::Skipped => {}
++        }
++    }
++
++    if healthy_observed {
++        state.all_dead_streak = 0;
++    } else if all_dead_observed {
++        state.all_dead_streak = state.all_dead_streak.saturating_add(1);
++    }
++}
++
++enum FailoverOutcome {
++    Switched,
++    AllDead,
++    Skipped,
++}
++
++struct Candidate {
++    node: Node,
++    leaf: Arc<Leaf>,
++    original_index: usize,
++}
++
++fn collect_candidates(
++    outbounds: &Arc<Outbounds>,
++    group: &Arc<Group>,
++    dead_member_name: &str,
++    dead_leaf: &Arc<Leaf>,
++    url: &TestUrl,
++    strategy: FailoverStrategy,
++) -> Vec<Candidate> {
++    let members = group.members();
++    let nodes = members.nodes();
++    let dead_pos = nodes
++        .iter()
++        .position(|node| node.name().as_ref() == dead_member_name);
++
++    let mut raw: Vec<Candidate> = Vec::new();
++    for (index, node) in nodes.iter().enumerate() {
++        if node.name().as_ref() == dead_member_name {
++            continue;
++        }
++        let Some(leaf) = outbounds.preview_leaf(node) else {
++            continue;
++        };
++        if is_builtin_non_proxy(leaf.info().kind) || Arc::ptr_eq(&leaf, dead_leaf) {
++            continue;
++        }
++        raw.push(Candidate {
++            node: node.clone(),
++            leaf,
++            original_index: index,
++        });
++    }
++
++    match strategy {
++        FailoverStrategy::Fastest => {
++            raw.sort_by_key(|cand| {
++                let alive = cand.leaf.health().alive_for(url);
++                let delay = cand.leaf.health().last_delay_for(url);
++                let tier: u8 = if alive && delay != NOT_ALIVE {
++                    0
++                } else if alive {
++                    1
++                } else {
++                    2
++                };
++                (tier, delay, cand.original_index)
++            });
++        }
++        FailoverStrategy::Sequential => {
++            if let Some(pivot) = dead_pos {
++                raw.sort_by_key(|cand| {
++                    if cand.original_index > pivot {
++                        cand.original_index - pivot
++                    } else {
++                        cand.original_index + nodes.len() - pivot
++                    }
++                });
++            }
++        }
++    }
++
++    raw
++}
++
++async fn probe_candidates_fastest(
++    outbounds: &Arc<Outbounds>,
++    candidates: Vec<Candidate>,
++    url: &TestUrl,
++    expected: &StatusRanges,
++    timeout: Duration,
++    configured: bool,
++    stop: &CancellationToken,
++) -> Option<(Node, u16)> {
++    let grace_duration =
++        (timeout / 3).clamp(Duration::from_millis(300), Duration::from_millis(800));
++    let mut in_flight = FuturesUnordered::new();
++    let mut iter = candidates.into_iter();
++    let mut best: Option<(Node, u16)> = None;
++    let mut healthy_count: usize = 0;
++    let mut first_healthy_at: Option<Instant> = None;
++
++    loop {
++        while first_healthy_at.is_none() && in_flight.len() < CANDIDATE_CONCURRENCY {
++            let Some(cand) = iter.next() else {
++                break;
++            };
++            let ob = Arc::clone(outbounds);
++            let test_url = url.clone();
++            let exp = expected.clone();
++            in_flight.push(async move {
++                let probe_target = Node::Leaf(Arc::clone(&cand.leaf));
++                let delay = match ob
++                    .probe_node(&probe_target, &test_url, &exp, timeout, configured)
++                    .await
++                {
++                    Some(Outcome::Millis(ms)) if cand.leaf.health().alive_for(&test_url) => {
++                        Some(ms)
++                    }
++                    _ => None,
++                };
++                (cand.node, delay)
++            });
++        }
++
++        if in_flight.is_empty() {
++            break;
++        }
++
++        let grace_wait = async {
++            match first_healthy_at {
++                Some(started) => {
++                    let remaining = grace_duration.saturating_sub(started.elapsed());
++                    tokio::time::sleep(remaining).await;
++                }
++                None => std::future::pending().await,
++            }
++        };
++
++        tokio::select! {
++            () = stop.cancelled() => return None,
++            () = grace_wait => break,
++            Some((node, delay)) = in_flight.next() => {
++                if let Some(ms) = delay {
++                    healthy_count += 1;
++                    if best.as_ref().is_none_or(|(_, best_ms)| ms < *best_ms) {
++                        best = Some((node, ms));
++                    }
++                    let first = *first_healthy_at.get_or_insert_with(Instant::now);
++                    if healthy_count >= 3 && first.elapsed() >= Duration::from_millis(250) {
++                        break;
++                    }
++                }
++            }
++        }
++    }
++
++    best
++}
++
++async fn probe_candidates_sequential(
++    outbounds: &Arc<Outbounds>,
++    candidates: Vec<Candidate>,
++    url: &TestUrl,
++    expected: &StatusRanges,
++    timeout: Duration,
++    configured: bool,
++    stop: &CancellationToken,
++) -> Option<(Node, u16)> {
++    let mut iter = candidates.into_iter();
++    loop {
++        let mut batch = Vec::with_capacity(SEQUENTIAL_BATCH_SIZE);
++        for _ in 0..SEQUENTIAL_BATCH_SIZE {
++            match iter.next() {
++                Some(cand) => batch.push(cand),
++                None => break,
++            }
++        }
++        if batch.is_empty() {
++            return None;
++        }
++        let mut tasks = FuturesUnordered::new();
++        for (order, cand) in batch.into_iter().enumerate() {
++            let ob = Arc::clone(outbounds);
++            let test_url = url.clone();
++            let exp = expected.clone();
++            tasks.push(async move {
++                let probe_target = Node::Leaf(Arc::clone(&cand.leaf));
++                let delay = match ob
++                    .probe_node(&probe_target, &test_url, &exp, timeout, configured)
++                    .await
++                {
++                    Some(Outcome::Millis(ms)) if cand.leaf.health().alive_for(&test_url) => {
++                        Some(ms)
++                    }
++                    _ => None,
++                };
++                (order, cand.node, delay)
++            });
++        }
++        let mut found: Option<(usize, Node, u16)> = None;
++        while !tasks.is_empty() {
++            tokio::select! {
++                () = stop.cancelled() => return None,
++                Some((order, node, delay)) = tasks.next() => {
++                    if let Some(ms) = delay
++                        && found.as_ref().is_none_or(|(best_order, _, _)| order < *best_order)
++                    {
++                        found = Some((order, node, ms));
++                        if order == 0 {
++                            return found.map(|(_, n, d)| (n, d));
++                        }
++                    }
++                }
++            }
++        }
++        if let Some((_, node, ms)) = found {
++            return Some((node, ms));
++        }
++    }
++}
++
++async fn failover_group(
++    engine: &Arc<Engine>,
++    outbounds: &Arc<Outbounds>,
++    target: &TargetGroup,
++    config: FailoverConfig,
++    stop: &CancellationToken,
++) -> FailoverOutcome {
++    let flow = dummy_flow();
++    if target.group.now(&flow) != target.current_member_name {
++        return FailoverOutcome::Skipped;
++    }
++
++    let candidates = collect_candidates(
++        outbounds,
++        &target.group,
++        &target.current_member_name,
++        &target.leaf,
++        &target.url,
++        config.strategy,
++    );
++    if candidates.is_empty() {
++        return FailoverOutcome::Skipped;
++    }
++
++    let winner = match config.strategy {
++        FailoverStrategy::Fastest => {
++            probe_candidates_fastest(
++                outbounds,
++                candidates,
++                &target.url,
++                &target.expected,
++                config.timeout,
++                target.configured,
++                stop,
++            )
++            .await
++        }
++        FailoverStrategy::Sequential => {
++            probe_candidates_sequential(
++                outbounds,
++                candidates,
++                &target.url,
++                &target.expected,
++                config.timeout,
++                target.configured,
++                stop,
++            )
++            .await
++        }
++    };
++
++    let Some((winner_node, delay_ms)) = winner else {
++        tracing::warn!(
++            "[Failover] group {:?}: {:?} is unavailable and no healthy candidate was found",
++            target.group.name(),
++            target.current_member_name
++        );
++        return FailoverOutcome::AllDead;
++    };
++
++    if stop.is_cancelled()
++        || !engine.is_running()
++        || !engine
++            .outbounds()
++            .is_some_and(|current| Arc::ptr_eq(&current, outbounds))
++    {
++        return FailoverOutcome::Skipped;
++    }
++    if target.group.now(&flow) != target.current_member_name {
++        return FailoverOutcome::Skipped;
++    }
++
++    let group_name = target.group.name().as_ref();
++    let winner_name = winner_node.name().as_ref();
++    match target.group.policy() {
++        Policy::Select { .. } => {
++            if let Err(err) = engine.select_as(Origin::Core, group_name, winner_name).await {
++                tracing::warn!(
++                    "[Failover] failed to switch group {:?} to {:?}: {err:?}",
++                    group_name,
++                    winner_name
++                );
++                return FailoverOutcome::Skipped;
++            }
++        }
++        Policy::Fallback | Policy::UrlTest { .. } => {
++            if !target.group.fixed().is_empty() {
++                let _ = engine.select_as(Origin::Core, group_name, "").await;
++            }
++            outbounds.refresh_picks();
++        }
++        _ => return FailoverOutcome::Skipped,
++    }
++
++    let mut closed_count = 0usize;
++    if config.close_connections {
++        target.leaf.outbound().reset_sessions();
++        let dead_name = target.leaf.name().as_ref();
++        let seqs: Vec<u64> = engine
++            .table
++            .snapshot()
++            .into_iter()
++            .filter(|conn| {
++                conn.chains
++                    .iter()
++                    .any(|hop| hop.as_ref() == dead_name || hop.as_ref() == group_name)
++            })
++            .map(|conn| conn.seq)
++            .collect();
++        closed_count = seqs.len();
++        if !seqs.is_empty() {
++            engine.table.close_seqs(&seqs);
++        }
++    }
++
++    tracing::warn!(
++        "[Failover] group {:?}: {:?} unavailable, switched to {:?} ({delay_ms}ms, closed {closed_count} conns)",
++        group_name,
++        target.current_member_name,
++        winner_name
++    );
++
++    FailoverOutcome::Switched
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn config_uses_defaults_and_clamps_bounds() {
++        let off = FailoverConfig::from_options(&CoreOptions::default());
++        assert!(!off.enabled);
++        assert_eq!(off.interval, Duration::from_secs(15));
++        assert_eq!(off.max_failed, 2);
++        assert_eq!(off.timeout, Duration::from_secs(4));
++        assert_eq!(off.strategy, FailoverStrategy::Fastest);
++        assert!(off.close_connections);
++
++        let custom = FailoverConfig::from_options(&CoreOptions {
++            auto_failover: Some(true),
++            failover_interval: Some(1),
++            failover_max_failed: Some(99),
++            failover_timeout: Some(200),
++            failover_strategy: Some("sequential".to_string()),
++            failover_close_connections: Some(false),
++            ..CoreOptions::default()
++        });
++        assert!(custom.enabled);
++        assert_eq!(custom.interval, Duration::from_secs(5));
++        assert_eq!(custom.max_failed, 10);
++        assert_eq!(custom.timeout, Duration::from_secs(1));
++        assert_eq!(custom.strategy, FailoverStrategy::Sequential);
++        assert!(!custom.close_connections);
++    }
++
++    #[test]
++    fn builtin_non_proxy_excludes_direct_and_reject() {
++        assert!(is_builtin_non_proxy(OutboundKind::Direct));
++        assert!(is_builtin_non_proxy(OutboundKind::Reject));
++        assert!(is_builtin_non_proxy(OutboundKind::RejectDrop));
++        assert!(is_builtin_non_proxy(OutboundKind::Pass));
++        assert!(!is_builtin_non_proxy(OutboundKind::Shadowsocks));
++        assert!(!is_builtin_non_proxy(OutboundKind::Vless));
++        assert!(!is_builtin_non_proxy(OutboundKind::Trojan));
++        assert!(!is_builtin_non_proxy(OutboundKind::Hysteria2));
++    }
++}
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index ba3f388..aa5e4c3 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -6,6 +6,7 @@ pub mod compose;
+ mod dns_server;
+ mod engine;
+ mod error;
++mod failover;
+ mod fake_ip_store;
+ mod faults;
+ mod host;
+diff --git a/crates/group/src/group.rs b/crates/group/src/group.rs
+index 4b9efbc..feb04ea 100644
+--- a/crates/group/src/group.rs
++++ b/crates/group/src/group.rs
+@@ -789,6 +789,49 @@ impl Group {
+         false
+     }
+ 
++    pub(crate) fn select_dial_failed(&self, child: Option<OutboundKind>, err: &io::Error) -> bool {
++        if child.is_some_and(|kind| {
++            matches!(
++                kind,
++                OutboundKind::Direct
++                    | OutboundKind::Compatible
++                    | OutboundKind::Reject
++                    | OutboundKind::RejectDrop
++                    | OutboundKind::Pass
++                    | OutboundKind::PassRule
++            )
++        }) || matches!(
++            CoreError::find(err),
++            Some(CoreError::UdpUnsupported(_) | CoreError::BarredNode(_))
++        ) || is_local_exhaustion(err)
++        {
++            return false;
++        }
++        let mut fail = lock(&self.fail);
++        if is_refused(err) {
++            fail.count = 0;
++            fail.first = None;
++            return true;
++        }
++        const SELECT_FAIL_WINDOW: Duration = Duration::from_secs(10);
++        const SELECT_FAIL_TRIGGER: u32 = 2;
++        if fail
++            .first
++            .is_none_or(|first| first.elapsed() > SELECT_FAIL_WINDOW)
++        {
++            fail.first = Some(Instant::now());
++            fail.count = 1;
++            return false;
++        }
++        fail.count += 1;
++        if fail.count >= SELECT_FAIL_TRIGGER {
++            fail.count = 0;
++            fail.first = None;
++            return true;
++        }
++        false
++    }
++
+     pub(crate) fn dial_succeeded(&self) {
+         let mut fail = lock(&self.fail);
+         if !fail.checking {
+diff --git a/crates/group/src/outbounds.rs b/crates/group/src/outbounds.rs
+index 0b65074..16c3081 100644
+--- a/crates/group/src/outbounds.rs
++++ b/crates/group/src/outbounds.rs
+@@ -2,7 +2,7 @@ mod build;
+ mod select;
+ mod smart;
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::io;
+ use std::net::SocketAddr;
+ use std::ops::ControlFlow::{self, Break, Continue};
+@@ -20,6 +20,7 @@ use concord_common::{
+ use futures_util::future::join_all;
+ use serde_json::{Map, Value};
+ use smallvec::SmallVec;
++use tokio::sync::Notify;
+ use tokio_util::sync::CancellationToken;
+ 
+ use crate::check::{self, Check};
+@@ -139,6 +140,9 @@ pub struct Outbounds {
+     checks: Vec<Arc<Check>>,
+     last_picks: Mutex<PickCache>,
+     background: AtomicBool,
++    failover_active: AtomicBool,
++    failover_hints: Mutex<HashSet<Arc<str>>>,
++    failover_notify: Notify,
+ }
+ 
+ pub(crate) fn dummy_flow(dst: Address, network: Network) -> FlowMeta {
+@@ -262,6 +266,44 @@ impl Outbounds {
+         self.resolve_with(name, flow, host, touch, Chains::Build)
+     }
+ 
++    pub fn preview_leaf(&self, node: &Node) -> Option<Arc<Leaf>> {
++        let flow = dummy_flow(Address::new("", 0), Network::Tcp);
++        self.walk_nodes(node.clone(), &flow, None, Touch::No, |current| match current {
++            Node::Leaf(leaf) => Break(leaf),
++            Node::Group(group) => Continue(group),
++        })
++        .ok()
++    }
++
++    pub fn set_failover_active(&self, active: bool) {
++        self.failover_active.store(active, Ordering::Relaxed);
++        if !active {
++            lock(&self.failover_hints).clear();
++        }
++    }
++
++    fn record_failover_hint(&self, group: &Arc<str>) {
++        if !self.failover_active.load(Ordering::Relaxed) {
++            return;
++        }
++        if lock(&self.failover_hints).insert(group.clone()) {
++            self.failover_notify.notify_one();
++        }
++    }
++
++    pub async fn take_failover_hints(&self) -> Vec<Arc<str>> {
++        loop {
++            let hints: Vec<Arc<str>> = {
++                let mut set = lock(&self.failover_hints);
++                set.drain().collect()
++            };
++            if !hints.is_empty() {
++                return hints;
++            }
++            self.failover_notify.notified().await;
++        }
++    }
++
+     /// `resolve` that touches no health check and leaves a route's chains empty, for a caller
+     /// that only asks what a name leads to.
+     pub fn preview(&self, name: &str, flow: &FlowMeta, host: Option<&str>) -> Resolved {
+@@ -591,6 +633,15 @@ impl Outbounds {
+             let Some(Entry::Group(group)) = self.table.get(name) else {
+                 continue;
+             };
++            let child = (position == 1).then_some(leaf_kind);
++            if matches!(group.policy(), Policy::Select { .. }) {
++                if self.failover_active.load(Ordering::Relaxed)
++                    && group.select_dial_failed(child, err)
++                {
++                    self.record_failover_hint(group.name());
++                }
++                continue;
++            }
+             let counts = match group.policy() {
+                 Policy::UrlTest { .. } | Policy::Smart { .. } => true,
+                 Policy::Fallback | Policy::LoadBalance(_) => network == Network::Tcp,
+@@ -599,7 +650,6 @@ impl Outbounds {
+             if !counts {
+                 continue;
+             }
+-            let child = (position == 1).then_some(leaf_kind);
+             if group.dial_failed(child, err)
+                 && let Some(outbounds) = self.me.upgrade()
+             {
+@@ -621,6 +671,7 @@ impl Outbounds {
+         leaf_kind: OutboundKind,
+         stream: BoxStream,
+     ) -> BoxStream {
++        let failover_active = self.failover_active.load(Ordering::Relaxed);
+         let counted = chain.iter().skip(1).any(|name| {
+             matches!(
+                 self.table.get(name),
+@@ -630,7 +681,7 @@ impl Outbounds {
+                         | Policy::Smart { .. }
+                         | Policy::Fallback
+                         | Policy::LoadBalance(_)
+-                )
++                ) || (failover_active && matches!(group.policy(), Policy::Select { .. }))
+             )
+         });
+         if !counted || !stream.needs_handshake() {
+diff --git a/crates/group/src/outbounds/build.rs b/crates/group/src/outbounds/build.rs
+index 9665f6c..5c2c9ca 100644
+--- a/crates/group/src/outbounds/build.rs
++++ b/crates/group/src/outbounds/build.rs
+@@ -12,6 +12,8 @@ use concord_config::filter::{Matcher, compile_pattern};
+ use concord_config::group::{GroupDef, GroupKind, LbStrategy};
+ use concord_config::profile::Profile;
+ 
++use tokio::sync::Notify;
++
+ use super::{Entry, Outbounds, PickCache};
+ use crate::check::{Check, CheckParams, Source};
+ use crate::deps::{Builtin, DEFAULT_TEST_TIMEOUT, GroupDeps};
+@@ -381,6 +383,9 @@ impl Outbounds {
+                 checks,
+                 last_picks: Mutex::new(PickCache::default()),
+                 background: AtomicBool::new(false),
++                failover_active: AtomicBool::new(false),
++                failover_hints: Mutex::new(HashSet::new()),
++                failover_notify: Notify::new(),
+             }
+         });
+         let _ = outbounds.shared.owner.set(Arc::downgrade(&outbounds));
+diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
+index 946b9b9..5e3ef4f 100644
+--- a/crates/group/src/urltest.rs
++++ b/crates/group/src/urltest.rs
+@@ -118,6 +118,28 @@ impl DelayTest {
+ }
+ 
+ impl Outbounds {
++    pub async fn probe_node(
++        &self,
++        node: &Node,
++        url: &TestUrl,
++        expected: &StatusRanges,
++        timeout: Duration,
++        configured: bool,
++    ) -> Option<Outcome> {
++        let history = if configured {
++            History::Configured
++        } else {
++            History::Manual
++        };
++        let outcome = self
++            .url_test_node(node, url, expected, timeout, history)
++            .await?;
++        if configured {
++            self.shared.request_refresh();
++        }
++        Some(outcome)
++    }
++
+     /// `None` when the network changed under the test: its result describes the network left
+     /// behind, so it is neither recorded nor announced.
+     pub(crate) async fn url_test_node(
+diff --git a/crates/proto/src/types/config.rs b/crates/proto/src/types/config.rs
+index 69cd7b8..a06b159 100644
+--- a/crates/proto/src/types/config.rs
++++ b/crates/proto/src/types/config.rs
+@@ -122,6 +122,24 @@ dto! {
+         /// override and falls back to CLI/profile settings; absent keeps what is in force.
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub memory_report_only: Option<bool>,
++        /// Enable dynamic health checking and automatic failover when the active node drops.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        pub auto_failover: Option<bool>,
++        /// Active health check interval in seconds.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        pub failover_interval: Option<u32>,
++        /// Consecutive probe failures before switching to a healthy candidate.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        pub failover_max_failed: Option<u32>,
++        /// Health check probe timeout in milliseconds.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        pub failover_timeout: Option<u32>,
++        /// Candidate selection strategy: `fastest` or `sequential`.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        pub failover_strategy: Option<String>,
++        /// Close stalled connections on the failed node when auto-failover switches away.
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        pub failover_close_connections: Option<bool>,
+     }
+ 
+     pub struct ConfigApplyParams {
+diff --git a/schema/api.json b/schema/api.json
+index 9b6f952..c258ac3 100644
+--- a/schema/api.json
++++ b/schema/api.json
+@@ -2291,6 +2291,54 @@
+             "null"
+           ],
+           "description": "Report-only mode override (publishes pressure and runs lossless pool/allocator release\nwithout closing active connections): `true` enables it; `false` clears the host\noverride and falls back to CLI/profile settings; absent keeps what is in force."
++        },
++        "autoFailover": {
++          "type": [
++            "boolean",
++            "null"
++          ],
++          "description": "Enable dynamic health checking and automatic failover when the active node drops."
++        },
++        "failoverInterval": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "uint32",
++          "minimum": 0,
++          "description": "Active health check interval in seconds."
++        },
++        "failoverMaxFailed": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "uint32",
++          "minimum": 0,
++          "description": "Consecutive probe failures before switching to a healthy candidate."
++        },
++        "failoverTimeout": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "uint32",
++          "minimum": 0,
++          "description": "Health check probe timeout in milliseconds."
++        },
++        "failoverStrategy": {
++          "type": [
++            "string",
++            "null"
++          ],
++          "description": "Candidate selection strategy: `fastest` or `sequential`."
++        },
++        "failoverCloseConnections": {
++          "type": [
++            "boolean",
++            "null"
++          ],
++          "description": "Close stalled connections on the failed node when auto-failover switches away."
+         }
+       }
+     },

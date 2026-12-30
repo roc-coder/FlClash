@@ -38,19 +38,31 @@ CoreOptions coreOptions(Ref ref) {
       (state) => (testUrl: state.testUrl, mitmCapture: state.mitm.capture),
     ),
   );
-  final (:checkCertificate, :delayTestTimeout) = ref.watch(
+  final appSetting = ref.watch(
     appSettingProvider.select(
       (state) => (
         checkCertificate: state.checkCertificate,
         delayTestTimeout: state.delayTestTimeout,
+        autoFailover: state.autoFailover,
+        failoverInterval: state.failoverInterval,
+        failoverMaxFailed: state.failoverMaxFailed,
+        failoverTimeout: state.failoverTimeout,
+        failoverStrategy: state.failoverStrategy,
+        failoverCloseConnections: state.failoverCloseConnections,
       ),
     ),
   );
   return CoreOptions(
     testUrl: testUrl,
-    skipCertVerify: !checkCertificate,
-    delayTestTimeout: delayTestTimeout,
+    skipCertVerify: !appSetting.checkCertificate,
+    delayTestTimeout: appSetting.delayTestTimeout,
     mitmCapture: mitmCapture,
+    autoFailover: appSetting.autoFailover,
+    failoverInterval: appSetting.failoverInterval,
+    failoverMaxFailed: appSetting.failoverMaxFailed,
+    failoverTimeout: appSetting.failoverTimeout,
+    failoverStrategy: appSetting.failoverStrategy,
+    failoverCloseConnections: appSetting.failoverCloseConnections,
   );
 }
 

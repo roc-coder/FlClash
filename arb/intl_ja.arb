@@ -1564,5 +1564,14 @@
   "certificate": "証明書",
   "mitmNoCertificateTip": "HTTPS の復号には、FlClash がこの端末で生成するルート証明書が必要です。",
   "generate": "生成",
-  "mitmTrustNotGenerated": "未生成"
+  "mitmTrustNotGenerated": "未生成",
+  "autoFailover": "自動フェイルオーバー",
+  "autoFailoverDesc": "現在のノードを定期的に疎通確認し、接続失敗も監視します。応答が途絶えた場合はバックグラウンド実行中でも同じグループ内の利用可能なノードへ自動切替します。",
+  "failoverInterval": "確認間隔",
+  "failoverMaxFailed": "連続失敗しきい値",
+  "failoverTimeout": "タイムアウト",
+  "failoverStrategy": "切替方式",
+  "failoverStrategyFastest": "最低遅延を優先",
+  "failoverStrategySequential": "順番に切替",
+  "failoverCloseConnections": "切替時に切断済み接続を閉じる"
 }

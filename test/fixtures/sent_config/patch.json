@@ -33,6 +33,12 @@
     "testUrl": "https://a.test/generate_204",
     "skipCertVerify": true,
     "delayTestTimeout": 3000,
-    "mitmCapture": true
+    "mitmCapture": true,
+    "autoFailover": true,
+    "failoverInterval": 15,
+    "failoverMaxFailed": 2,
+    "failoverTimeout": 4000,
+    "failoverStrategy": "fastest",
+    "failoverCloseConnections": true
   }
 }

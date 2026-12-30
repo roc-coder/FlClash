@@ -81,6 +81,18 @@ const delayTestTimeoutOptions = [500, 1000, 2000, 5000, 8000];
 
 const defaultDelayTestTimeout = 8000;
 
+const failoverIntervalOptions = [5, 10, 15, 30, 60];
+
+const defaultFailoverInterval = 15;
+
+const failoverMaxFailedOptions = [1, 2, 3, 5];
+
+const defaultFailoverMaxFailed = 2;
+
+const failoverTimeoutOptions = [2000, 3000, 4000, 5000, 8000];
+
+const defaultFailoverTimeout = 4000;
+
 const delayTestGuardDuration = Duration(seconds: 30);
 
 const delayTimedOutValue = -1;

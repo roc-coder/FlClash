@@ -1564,5 +1564,14 @@
   "certificate": "인증서",
   "mitmNoCertificateTip": "HTTPS를 복호화하려면 FlClash가 이 기기에서 생성하는 루트 인증서가 필요합니다.",
   "generate": "생성",
-  "mitmTrustNotGenerated": "생성되지 않음"
+  "mitmTrustNotGenerated": "생성되지 않음",
+  "autoFailover": "자동 장애 조치",
+  "autoFailoverDesc": "활성 노드를 주기적으로 점검하고 연결 실패를 감지하여 응답이 끊기면 백그라운드에서도 같은 그룹의 사용 가능한 노드로 자동 전환합니다.",
+  "failoverInterval": "점검 간격",
+  "failoverMaxFailed": "연속 실패 임계값",
+  "failoverTimeout": "점검 시간 제한",
+  "failoverStrategy": "전환 전략",
+  "failoverStrategyFastest": "최저 지연 우선",
+  "failoverStrategySequential": "다음 노드 순차 전환",
+  "failoverCloseConnections": "전환 시 끊긴 연결 닫기"
 }

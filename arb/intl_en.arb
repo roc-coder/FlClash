@@ -1769,5 +1769,14 @@
   "certificate": "Certificate",
   "mitmNoCertificateTip": "Decrypting HTTPS needs a root certificate that FlClash generates on this device.",
   "generate": "Generate",
-  "mitmTrustNotGenerated": "Not generated"
+  "mitmTrustNotGenerated": "Not generated",
+  "autoFailover": "Auto failover",
+  "autoFailoverDesc": "Periodically probe the active proxy node and watch for dial failures. Automatically switch to an available node in the same group when the current node stops responding, including in the background.",
+  "failoverInterval": "Check interval",
+  "failoverMaxFailed": "Failure threshold",
+  "failoverTimeout": "Probe timeout",
+  "failoverStrategy": "Switch strategy",
+  "failoverStrategyFastest": "Lowest latency",
+  "failoverStrategySequential": "Next available",
+  "failoverCloseConnections": "Close broken connections"
 }

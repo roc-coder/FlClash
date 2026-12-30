@@ -39,12 +39,24 @@ final class CoreOptionsArg {
   final bool skipCertVerify;
   final int delayTestTimeout;
   final bool mitmCapture;
+  final bool? autoFailover;
+  final int? failoverInterval;
+  final int? failoverMaxFailed;
+  final int? failoverTimeout;
+  final String? failoverStrategy;
+  final bool? failoverCloseConnections;
 
   const CoreOptionsArg({
     required this.testUrl,
     this.skipCertVerify = false,
     this.delayTestTimeout = 0,
     this.mitmCapture = false,
+    this.autoFailover,
+    this.failoverInterval,
+    this.failoverMaxFailed,
+    this.failoverTimeout,
+    this.failoverStrategy,
+    this.failoverCloseConnections,
   });
 
   JsonMap toJson() => {
@@ -52,6 +64,12 @@ final class CoreOptionsArg {
     'skipCertVerify': skipCertVerify,
     'delayTestTimeout': delayTestTimeout,
     'mitmCapture': mitmCapture,
+    'autoFailover': ?autoFailover,
+    'failoverInterval': ?failoverInterval,
+    'failoverMaxFailed': ?failoverMaxFailed,
+    'failoverTimeout': ?failoverTimeout,
+    'failoverStrategy': ?failoverStrategy,
+    'failoverCloseConnections': ?failoverCloseConnections,
   };
 }
 

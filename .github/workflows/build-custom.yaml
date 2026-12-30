@@ -1,0 +1,266 @@
+name: Build Custom FlClash (macOS & Android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_arch:
+        description: 'macOS architecture (arm64, amd64, or both)'
+        required: false
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - amd64
+          - both
+      android_arch:
+        description: 'Android ABI (arm64, armv7, amd64, or all)'
+        required: false
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - armv7
+          - amd64
+          - all
+      run_tests:
+        description: 'Run Rust & Flutter verification checks before packaging'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.3'
+  GO_VERSION: '1.27.3'
+  NDK_VERSION: r28c
+  CA_BUNDLE: cacert-2026-09-25.pem
+  CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
+
+jobs:
+  verify:
+    name: Verify Rust & Dart
+    if: ${{ inputs.run_tests != false }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Init submodules via HTTPS
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+
+      - name: Apply Concord auto-failover patch
+        run: git -C concord apply ../patches/concord-auto-failover.patch
+
+      - name: Fetch CA certificates
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Check Concord Rust core
+        working-directory: concord
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: |
+          cargo clippy -p concord-common -p concord-proto -p concord-group -p concord-api -p concord-engine --all-targets -- -D warnings
+          cargo test -p concord-common -p concord-group -p concord-engine --lib
+          cargo run -p xtask -- check-layers
+          cargo run -p xtask -- schema --check
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev
+
+      - name: Flutter pub get, codegen & l10n
+        run: |
+          flutter pub get
+          yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.native.build_assets = false' pubspec.yaml
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+          yq -i '.hooks.user_defines.native.build_assets = true' pubspec.yaml
+
+      - name: Analyze & run targeted Flutter tests
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test \
+            test/models/config_test.dart \
+            test/core/api/contract_test.dart \
+            test/core/sent_config_golden_test.dart \
+            test/views/general_config_test.dart \
+            test/lint/
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: verify
+    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64
+          - amd64
+    steps:
+      - name: Skip unselected architecture
+        if: ${{ inputs.macos_arch != 'both' && inputs.macos_arch != matrix.arch && !(inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: echo "Skipping ${{ matrix.arch }}"
+
+      - name: Checkout
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        uses: actions/checkout@v4
+
+      - name: Init submodules via HTTPS
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+
+      - name: Apply Concord auto-failover patch
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: git -C concord apply ../patches/concord-auto-failover.patch
+
+      - name: Setup Xcode
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app
+          xcodebuild -version
+
+      - name: Setup Flutter
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup Go
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Flutter pub get, codegen & l10n
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: |
+          flutter pub get
+          sed -i '' 's/build_assets: true/build_assets: false/g' pubspec.yaml
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+          git checkout -- pubspec.yaml
+
+      - name: Disable Impeller on Intel macOS
+        if: ${{ matrix.arch == 'amd64' && (inputs.macos_arch == 'both' || inputs.macos_arch == 'amd64') }}
+        run: plutil -replace FLTEnableImpeller -bool NO macos/Runner/Info.plist
+
+      - name: Fetch CA certificates
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | shasum -a 256 -c -
+
+      - name: Package macOS DMG
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: dart tool/package.dart macos --arch ${{ matrix.arch }} --env pre -v
+
+      - name: Upload macOS artifact
+        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-macos-${{ matrix.arch }}
+          path: ./dist
+          overwrite: true
+
+  build-android:
+    name: Build Android APK
+    needs: verify
+    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Init submodules via HTTPS
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+
+      - name: Apply Concord auto-failover patch
+        run: git -C concord apply ../patches/concord-auto-failover.patch
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup NDK
+        uses: nttld/setup-ndk@v1
+        id: build-ndk
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          add-to-path: true
+          link-to-sdk: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Flutter pub get, codegen & l10n
+        run: |
+          flutter pub get
+          yq -i '.hooks.user_defines.setup.build_assets = false | .hooks.user_defines.native.build_assets = false' pubspec.yaml
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+          git checkout -- pubspec.yaml
+
+      - name: Fetch CA certificates
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Package Android APK
+        env:
+          ANDROID_NDK_HOME: ${{ steps.build-ndk.outputs.ndk-path }}
+        run: |
+          if [ "${{ inputs.android_arch }}" = "all" ]; then
+            dart tool/package.dart android --env pre -v
+          else
+            dart tool/package.dart android --arch "${{ inputs.android_arch || 'arm64' }}" --env pre -v
+          fi
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-android
+          path: ./dist
+          overwrite: true

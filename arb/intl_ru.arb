@@ -1564,5 +1564,14 @@
   "certificate": "Сертификат",
   "mitmNoCertificateTip": "Для расшифровки HTTPS нужен корневой сертификат, который FlClash создаёт на этом устройстве.",
   "generate": "Создать",
-  "mitmTrustNotGenerated": "Не создан"
+  "mitmTrustNotGenerated": "Не создан",
+  "autoFailover": "Автопереключение при обрыве",
+  "autoFailoverDesc": "Периодически проверяет активный узел и отслеживает ошибки подключения. При отказе автоматически переключается на рабочий узел в той же группе, включая работу в фоне.",
+  "failoverInterval": "Интервал проверки",
+  "failoverMaxFailed": "Порог ошибок",
+  "failoverTimeout": "Тайм-аут проверки",
+  "failoverStrategy": "Стратегия выбора",
+  "failoverStrategyFastest": "Минимальная задержка",
+  "failoverStrategySequential": "Следующий доступный",
+  "failoverCloseConnections": "Закрывать зависшие соединения"
 }

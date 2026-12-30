@@ -297,6 +297,12 @@ CoreOptionsArg coreOptionsArgOf(models.CoreOptions options) => CoreOptionsArg(
   skipCertVerify: options.skipCertVerify,
   delayTestTimeout: options.delayTestTimeout,
   mitmCapture: options.mitmCapture,
+  autoFailover: options.autoFailover,
+  failoverInterval: options.failoverInterval,
+  failoverMaxFailed: options.failoverMaxFailed,
+  failoverTimeout: options.failoverTimeout,
+  failoverStrategy: options.failoverStrategy.name,
+  failoverCloseConnections: options.failoverCloseConnections,
 );
 
 models.PatchClashConfig effectiveConfigOf(

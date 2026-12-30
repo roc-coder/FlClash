@@ -172,4 +172,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(config().testUrl, 'https://probe.test/204');
   });
+
+  testWidgets('auto failover is on by default and toggles its options', (
+    tester,
+  ) async {
+    await pumpGeneralView(tester);
+    final l = currentAppLocalizations;
+
+    expect(find.text(l.failoverInterval), findsOneWidget);
+    expect(find.text(l.failoverStrategy), findsOneWidget);
+    expect(container.read(appSettingProvider).autoFailover, isTrue);
+
+    await tester.tap(find.widgetWithText(ListItem, l.autoFailover));
+    await tester.pumpAndSettle();
+
+    expect(container.read(appSettingProvider).autoFailover, isFalse);
+    expect(find.text(l.failoverInterval), findsNothing);
+    expect(find.text(l.failoverStrategy), findsNothing);
+  });
 }

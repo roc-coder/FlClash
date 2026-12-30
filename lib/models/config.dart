@@ -315,6 +315,12 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(false) bool openLogs,
     @Default(true) bool closeConnections,
     @Default(defaultDelayTestTimeout) int delayTestTimeout,
+    @Default(true) bool autoFailover,
+    @Default(defaultFailoverInterval) int failoverInterval,
+    @Default(defaultFailoverMaxFailed) int failoverMaxFailed,
+    @Default(defaultFailoverTimeout) int failoverTimeout,
+    @Default(FailoverStrategy.fastest) FailoverStrategy failoverStrategy,
+    @Default(true) bool failoverCloseConnections,
     @Default(TabAnimation.fade)
     @JsonKey(readValue: _readTabAnimation)
     TabAnimation tabAnimation,

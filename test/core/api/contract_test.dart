@@ -82,6 +82,12 @@ final Map<String, _Call> _calls = {
       skipCertVerify: true,
       delayTestTimeout: 3000,
       mitmCapture: true,
+      autoFailover: true,
+      failoverInterval: 15,
+      failoverMaxFailed: 2,
+      failoverTimeout: 4000,
+      failoverStrategy: 'fastest',
+      failoverCloseConnections: true,
     ),
     host: const HostSettings(
       externalController: '127.0.0.1:9090',

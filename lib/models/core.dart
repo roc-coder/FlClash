@@ -13,6 +13,12 @@ abstract class CoreOptions with _$CoreOptions {
     @Default(false) bool skipCertVerify,
     @Default(defaultDelayTestTimeout) int delayTestTimeout,
     @Default(false) bool mitmCapture,
+    @Default(true) bool autoFailover,
+    @Default(defaultFailoverInterval) int failoverInterval,
+    @Default(defaultFailoverMaxFailed) int failoverMaxFailed,
+    @Default(defaultFailoverTimeout) int failoverTimeout,
+    @Default(FailoverStrategy.fastest) FailoverStrategy failoverStrategy,
+    @Default(true) bool failoverCloseConnections,
   }) = _CoreOptions;
 
   factory CoreOptions.fromJson(Map<String, Object?> json) =>

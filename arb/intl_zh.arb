@@ -1564,5 +1564,14 @@
   "certificate": "证书",
   "mitmNoCertificateTip": "解密 HTTPS 需要 FlClash 在本机生成的根证书。",
   "generate": "生成",
-  "mitmTrustNotGenerated": "未生成"
+  "mitmTrustNotGenerated": "未生成",
+  "autoFailover": "动态断流检测与自动切换",
+  "autoFailoverDesc": "定期探测当前节点并监听连接失败，发现当前节点断流不可用时自动切换到同组可用节点，在后台及 Android VPN 运行时同样生效。",
+  "failoverInterval": "检测间隔",
+  "failoverMaxFailed": "连续失败阈值",
+  "failoverTimeout": "探测超时",
+  "failoverStrategy": "切换策略",
+  "failoverStrategyFastest": "最低延迟优先",
+  "failoverStrategySequential": "顺位切换",
+  "failoverCloseConnections": "切换时断开失效连接"
 }

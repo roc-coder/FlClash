@@ -348,6 +348,74 @@ class GeneralView extends ConsumerWidget {
     ];
   }
 
+  List<Widget> _failoverItems(
+    AppLocalizations appLocalizations, {
+    required bool autoFailover,
+  }) {
+    return [
+      _appSettingToggle(
+        title: (l) => l.autoFailover,
+        select: (state) => state.autoFailover,
+        update: (state, value) => state.copyWith(autoFailover: value),
+      ),
+      if (autoFailover) ...[
+        ConfigOptionsItem<int>(
+          title: (l) => l.failoverInterval,
+          options: failoverIntervalOptions,
+          textBuilder: appLocalizations.secondsCount,
+          selector: appSettingProvider.select(
+            (state) => state.failoverInterval,
+          ),
+          onChanged: (ref, value) => ref
+              .read(appSettingProvider.notifier)
+              .update((state) => state.copyWith(failoverInterval: value)),
+        ),
+        ConfigOptionsItem<int>(
+          title: (l) => l.failoverMaxFailed,
+          options: failoverMaxFailedOptions,
+          textBuilder: (value) => '$value',
+          selector: appSettingProvider.select(
+            (state) => state.failoverMaxFailed,
+          ),
+          onChanged: (ref, value) => ref
+              .read(appSettingProvider.notifier)
+              .update((state) => state.copyWith(failoverMaxFailed: value)),
+        ),
+        ConfigOptionsItem<int>(
+          title: (l) => l.failoverTimeout,
+          options: failoverTimeoutOptions,
+          textBuilder: (value) => '$value ms',
+          selector: appSettingProvider.select((state) => state.failoverTimeout),
+          onChanged: (ref, value) => ref
+              .read(appSettingProvider.notifier)
+              .update((state) => state.copyWith(failoverTimeout: value)),
+        ),
+        ConfigOptionsItem<FailoverStrategy>(
+          title: (l) => l.failoverStrategy,
+          options: FailoverStrategy.values,
+          textBuilder: (strategy) => switch (strategy) {
+            FailoverStrategy.fastest =>
+              appLocalizations.failoverStrategyFastest,
+            FailoverStrategy.sequential =>
+              appLocalizations.failoverStrategySequential,
+          },
+          selector: appSettingProvider.select(
+            (state) => state.failoverStrategy,
+          ),
+          onChanged: (ref, value) => ref
+              .read(appSettingProvider.notifier)
+              .update((state) => state.copyWith(failoverStrategy: value)),
+        ),
+        _appSettingToggle(
+          title: (l) => l.failoverCloseConnections,
+          select: (state) => state.failoverCloseConnections,
+          update: (state, value) =>
+              state.copyWith(failoverCloseConnections: value),
+        ),
+      ],
+    ];
+  }
+
   List<Widget> _connectionItems() {
     return [
       const DelayTestTimeoutItem(),
@@ -418,6 +486,9 @@ class GeneralView extends ConsumerWidget {
         (state) => state.externalController == ExternalControllerStatus.open,
       ),
     );
+    final autoFailover = ref.watch(
+      appSettingProvider.select((state) => state.autoFailover),
+    );
     return BaseScaffold(
       title: appLocalizations.general,
       body: SectionsView(
@@ -447,6 +518,14 @@ class GeneralView extends ConsumerWidget {
           generateSection(
             title: appLocalizations.connection,
             items: _connectionItems(),
+          ),
+          generateSection(
+            title: appLocalizations.autoFailover,
+            items: _failoverItems(
+              appLocalizations,
+              autoFailover: autoFailover,
+            ),
+            footer: appLocalizations.autoFailoverDesc,
           ),
           OverrideSection(
             title: appLocalizations.core,

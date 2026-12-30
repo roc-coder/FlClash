@@ -1564,5 +1564,14 @@
   "certificate": "Certificado",
   "mitmNoCertificateTip": "Descifrar HTTPS requiere un certificado raíz que FlClash genera en este dispositivo.",
   "generate": "Generar",
-  "mitmTrustNotGenerated": "No generado"
+  "mitmTrustNotGenerated": "No generado",
+  "autoFailover": "Conmutación automática",
+  "autoFailoverDesc": "Comprueba periódicamente el nodo activo y los fallos de conexión, cambiando automáticamente a un nodo disponible del mismo grupo si deja de responder, incluso en segundo plano.",
+  "failoverInterval": "Intervalo de comprobación",
+  "failoverMaxFailed": "Umbral de fallos",
+  "failoverTimeout": "Tiempo de espera",
+  "failoverStrategy": "Estrategia de cambio",
+  "failoverStrategyFastest": "Menor latencia",
+  "failoverStrategySequential": "Siguiente disponible",
+  "failoverCloseConnections": "Cerrar conexiones fallidas"
 }
