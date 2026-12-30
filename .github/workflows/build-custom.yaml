@@ -23,7 +23,12 @@ on:
           - amd64
           - all
       run_tests:
-        description: 'Run Rust & Flutter verification checks before packaging'
+        description: 'Run Flutter verification checks before packaging'
+        required: false
+        default: true
+        type: boolean
+      run_rust_tests:
+        description: 'Run Concord Rust clippy, unit tests, layer and schema checks'
         required: false
         default: true
         type: boolean
@@ -59,7 +64,14 @@ jobs:
           curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
           echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
 
+      - name: Setup Rust cache
+        if: ${{ inputs.run_rust_tests != false }}
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: concord
+
       - name: Setup Go
+        if: ${{ inputs.run_rust_tests != false }}
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -67,6 +79,7 @@ jobs:
           cache-dependency-path: concord/crates/tsnet/go/go.sum
 
       - name: Check Concord Rust core
+        if: ${{ inputs.run_rust_tests != false }}
         working-directory: concord
         env:
           CARGO_INCREMENTAL: '0'
@@ -101,6 +114,7 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test \
             test/models/config_test.dart \
+            test/models/failover_config_test.dart \
             test/core/api/contract_test.dart \
             test/core/sent_config_golden_test.dart \
             test/views/general_config_test.dart \
