@@ -3,6 +3,15 @@ name: Build Custom FlClash (macOS & Android)
 on:
   workflow_dispatch:
     inputs:
+      platforms:
+        description: 'Platforms to build (both, macos, or android)'
+        required: false
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - macos
+          - android
       macos_arch:
         description: 'macOS architecture (arm64, amd64, or both)'
         required: false
@@ -12,6 +21,15 @@ on:
           - arm64
           - amd64
           - both
+      macos_runner:
+        description: 'GitHub macOS runner label'
+        required: false
+        default: 'macos-latest'
+        type: choice
+        options:
+          - macos-latest
+          - macos-26
+          - macos-15
       android_arch:
         description: 'Android ABI (arm64, armv7, amd64, or all)'
         required: false
@@ -120,42 +138,36 @@ jobs:
             test/views/general_config_test.dart \
             test/lint/
 
-  build-macos:
-    name: Build macOS (${{ matrix.arch }})
+  build-macos-arm64:
+    name: Build macOS (arm64)
     needs: verify
-    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
-    runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - arm64
-          - amd64
+    if: >-
+      always() &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (inputs.platforms == 'both' || inputs.platforms == 'macos' || inputs.platforms == '') &&
+      (inputs.macos_arch == 'both' || inputs.macos_arch == 'arm64' || inputs.macos_arch == '')
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
-      - name: Skip unselected architecture
-        if: ${{ inputs.macos_arch != 'both' && inputs.macos_arch != matrix.arch && !(inputs.macos_arch == '' && matrix.arch == 'arm64') }}
-        run: echo "Skipping ${{ matrix.arch }}"
-
       - name: Checkout
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         uses: actions/checkout@v4
 
       - name: Init submodules via HTTPS
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
 
       - name: Apply Concord auto-failover patch
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         run: git -C concord apply ../patches/concord-auto-failover.patch
 
       - name: Setup Xcode
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         run: |
-          sudo xcode-select -s /Applications/Xcode_26.3.app || sudo xcode-select -s /Applications/Xcode_26.2.app
+          for candidate in /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.app /Applications/Xcode_26.app /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              sudo xcode-select -s "$candidate"
+              break
+            fi
+          done
           xcodebuild -version
 
       - name: Setup Flutter
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -163,7 +175,6 @@ jobs:
           cache: true
 
       - name: Setup Go
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -171,7 +182,73 @@ jobs:
           cache-dependency-path: concord/crates/tsnet/go/go.sum
 
       - name: Flutter pub get, codegen & l10n
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+        run: |
+          flutter pub get
+          sed -i '' 's/build_assets: true/build_assets: false/g' pubspec.yaml
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+          git checkout -- pubspec.yaml
+
+      - name: Fetch CA certificates
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | shasum -a 256 -c -
+
+      - name: Package macOS arm64 DMG
+        run: dart tool/package.dart macos --arch arm64 --env pre -v
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-macos-arm64
+          path: ./dist
+          overwrite: true
+
+  build-macos-amd64:
+    name: Build macOS (amd64)
+    needs: verify
+    if: >-
+      always() &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (inputs.platforms == 'both' || inputs.platforms == 'macos' || inputs.platforms == '') &&
+      (inputs.macos_arch == 'both' || inputs.macos_arch == 'amd64')
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Init submodules via HTTPS
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+
+      - name: Apply Concord auto-failover patch
+        run: git -C concord apply ../patches/concord-auto-failover.patch
+
+      - name: Setup Xcode
+        run: |
+          for candidate in /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app /Applications/Xcode_26.1.app /Applications/Xcode_26.app /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              sudo xcode-select -s "$candidate"
+              break
+            fi
+          done
+          xcodebuild -version
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Flutter pub get, codegen & l10n
         run: |
           flutter pub get
           sed -i '' 's/build_assets: true/build_assets: false/g' pubspec.yaml
@@ -180,32 +257,31 @@ jobs:
           git checkout -- pubspec.yaml
 
       - name: Disable Impeller on Intel macOS
-        if: ${{ matrix.arch == 'amd64' && (inputs.macos_arch == 'both' || inputs.macos_arch == 'amd64') }}
         run: plutil -replace FLTEnableImpeller -bool NO macos/Runner/Info.plist
 
       - name: Fetch CA certificates
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
         run: |
           bundle=concord/assets/ca-certificates.crt
           curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
           echo "$CA_BUNDLE_SHA256  $bundle" | shasum -a 256 -c -
 
-      - name: Package macOS DMG
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
-        run: dart tool/package.dart macos --arch ${{ matrix.arch }} --env pre -v
+      - name: Package macOS amd64 DMG
+        run: dart tool/package.dart macos --arch amd64 --env pre -v
 
-      - name: Upload macOS artifact
-        if: ${{ inputs.macos_arch == 'both' || inputs.macos_arch == matrix.arch || (inputs.macos_arch == '' && matrix.arch == 'arm64') }}
+      - name: Upload macOS amd64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FlClash-macos-${{ matrix.arch }}
+          name: FlClash-macos-amd64
           path: ./dist
           overwrite: true
 
   build-android:
     name: Build Android APK
     needs: verify
-    if: always() && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    if: >-
+      always() &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (inputs.platforms == 'both' || inputs.platforms == 'android' || inputs.platforms == '')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
