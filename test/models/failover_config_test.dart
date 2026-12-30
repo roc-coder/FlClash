@@ -1,14 +1,19 @@
+import 'dart:convert';
+
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/core/api/mapping.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+Map<String, Object?> _encoded(Map<String, Object?> raw) =>
+    jsonDecode(jsonEncode(raw)) as Map<String, Object?>;
+
 void main() {
   group('Auto failover config', () {
     test('AppSettingProps failover defaults survive JSON round-trip', () {
       const props = AppSettingProps();
-      final restored = AppSettingProps.fromJson(props.toJson());
+      final restored = AppSettingProps.fromJson(_encoded(props.toJson()));
       expect(restored.autoFailover, true);
       expect(restored.failoverInterval, defaultFailoverInterval);
       expect(restored.failoverMaxFailed, defaultFailoverMaxFailed);
@@ -26,7 +31,7 @@ void main() {
         failoverStrategy: FailoverStrategy.sequential,
         failoverCloseConnections: false,
       );
-      final restored = AppSettingProps.fromJson(props.toJson());
+      final restored = AppSettingProps.fromJson(_encoded(props.toJson()));
       expect(restored.autoFailover, false);
       expect(restored.failoverInterval, 30);
       expect(restored.failoverMaxFailed, 3);
