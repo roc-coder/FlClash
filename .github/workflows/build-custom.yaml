@@ -1,17 +1,19 @@
-name: Build Custom FlClash (macOS & Android)
+name: Build Custom FlClash (macOS, Android & Windows)
 
 on:
   workflow_dispatch:
     inputs:
       platforms:
-        description: 'Platforms to build (both, macos, or android)'
+        description: 'Platforms to build (all, both, macos, android, or windows)'
         required: false
-        default: 'both'
+        default: 'all'
         type: choice
         options:
+          - all
           - both
           - macos
           - android
+          - windows
       macos_arch:
         description: 'macOS architecture (arm64, amd64, or both)'
         required: false
@@ -42,6 +44,15 @@ on:
           - armv7
           - amd64
           - all
+      windows_arch:
+        description: 'Windows architecture (amd64, arm64, or both)'
+        required: false
+        default: 'amd64'
+        type: choice
+        options:
+          - amd64
+          - arm64
+          - both
       run_tests:
         description: 'Run Flutter verification checks before packaging'
         required: false
@@ -59,6 +70,8 @@ permissions:
 env:
   FLUTTER_VERSION: '3.50.3'
   GO_VERSION: '1.27.3'
+  LLVM_MINGW_VERSION: '20261104'
+  LLVM_MINGW_SHA256: 7d7f8387a8706639b0b47a629d6e23f8b3ef9acce67e9832b8cd4c5bb2816eab
   NDK_VERSION: r28c
   CA_BUNDLE: cacert-2026-09-25.pem
   CA_BUNDLE_SHA256: a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505
@@ -146,7 +159,7 @@ jobs:
     if: >-
       always() &&
       (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
-      (inputs.platforms == 'both' || inputs.platforms == 'macos' || inputs.platforms == '') &&
+      (inputs.platforms == 'all' || inputs.platforms == 'both' || inputs.platforms == 'macos' || inputs.platforms == '') &&
       (inputs.macos_arch == 'both' || inputs.macos_arch == 'arm64' || inputs.macos_arch == '')
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
@@ -213,7 +226,7 @@ jobs:
     if: >-
       always() &&
       (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
-      (inputs.platforms == 'both' || inputs.platforms == 'macos' || inputs.platforms == '') &&
+      (inputs.platforms == 'all' || inputs.platforms == 'both' || inputs.platforms == 'macos' || inputs.platforms == '') &&
       (inputs.macos_arch == 'both' || inputs.macos_arch == 'amd64')
     runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
@@ -283,7 +296,7 @@ jobs:
     if: >-
       always() &&
       (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
-      (inputs.platforms == 'both' || inputs.platforms == 'android' || inputs.platforms == '')
+      (inputs.platforms == 'all' || inputs.platforms == 'both' || inputs.platforms == 'android' || inputs.platforms == '')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -354,5 +367,181 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: FlClash-android
+          path: ./dist
+          overwrite: true
+
+  build-windows-amd64:
+    name: Build Windows (amd64)
+    needs: verify
+    if: >-
+      always() &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (inputs.platforms == 'all' || inputs.platforms == 'windows' || inputs.platforms == '') &&
+      (inputs.windows_arch == 'both' || inputs.windows_arch == 'amd64' || inputs.windows_arch == '')
+    runs-on: windows-2022
+    steps:
+      - name: Configure git for Windows
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Init submodules via HTTPS
+        shell: bash
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+
+      - name: Apply Concord auto-failover patch
+        shell: bash
+        run: git -C concord apply ../patches/concord-auto-failover.patch
+
+      - name: Install NASM
+        shell: bash
+        run: |
+          choco install nasm --no-progress -y > /dev/null
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: master
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Disable native build hooks for codegen
+        shell: bash
+        run: |
+          sed 's/build_assets: true/build_assets: false/g' pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
+      - name: Flutter pub get, codegen & l10n
+        run: |
+          flutter --version
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+
+      - name: Restore pubspec.yaml
+        shell: bash
+        run: git checkout -- pubspec.yaml
+
+      - name: Fetch CA certificates
+        shell: bash
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Package Windows amd64 (setup.exe & portable.zip)
+        run: dart tool/package.dart windows --arch amd64 --env pre -v
+
+      - name: Upload Windows amd64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-windows-amd64
+          path: ./dist
+          overwrite: true
+
+  build-windows-arm64:
+    name: Build Windows (arm64)
+    needs: verify
+    if: >-
+      always() &&
+      (needs.verify.result == 'success' || needs.verify.result == 'skipped') &&
+      (inputs.platforms == 'all' || inputs.platforms == 'windows' || inputs.platforms == '') &&
+      (inputs.windows_arch == 'both' || inputs.windows_arch == 'arm64')
+    runs-on: windows-11-arm
+    steps:
+      - name: Configure git for Windows
+        shell: bash
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+
+      - name: Setup rust
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://win.rustup.rs/aarch64" -OutFile rustup-init.exe
+          .\rustup-init.exe -y --default-toolchain stable
+          $cargoPath = "$env:USERPROFILE\.cargo\bin"
+          Add-Content $env:GITHUB_PATH $cargoPath
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Init submodules via HTTPS
+        shell: bash
+        run: git -c url."https://github.com/".insteadOf="git@github.com:" submodule update --init --recursive
+
+      - name: Apply Concord auto-failover patch
+        shell: bash
+        run: git -C concord apply ../patches/concord-auto-failover.patch
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: master
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Setup llvm-mingw
+        shell: pwsh
+        run: |
+          $name = "llvm-mingw-$env:LLVM_MINGW_VERSION-ucrt-aarch64"
+          $zip = "$env:RUNNER_TEMP\$name.zip"
+          Invoke-WebRequest -Uri "https://github.com/mstorsjo/llvm-mingw/releases/download/$env:LLVM_MINGW_VERSION/$name.zip" -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:LLVM_MINGW_SHA256) { throw "$name.zip does not match LLVM_MINGW_SHA256" }
+          tar -xf $zip -C $env:RUNNER_TEMP
+          Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\$name\bin"
+          Add-Content $env:GITHUB_PATH 'C:\Program Files\LLVM\bin'
+
+      - name: Disable native build hooks for codegen
+        shell: bash
+        run: |
+          sed 's/build_assets: true/build_assets: false/g' pubspec.yaml > pubspec.yaml.tmp
+          mv pubspec.yaml.tmp pubspec.yaml
+
+      - name: Flutter pub get, codegen & l10n
+        run: |
+          flutter --version
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+          flutter gen-l10n
+
+      - name: Restore pubspec.yaml
+        shell: bash
+        run: git checkout -- pubspec.yaml
+
+      - name: Fetch CA certificates
+        shell: bash
+        run: |
+          bundle=concord/assets/ca-certificates.crt
+          curl -fsSL --retry 3 -o "$bundle" "https://curl.se/ca/$CA_BUNDLE"
+          echo "$CA_BUNDLE_SHA256  $bundle" | sha256sum -c -
+
+      - name: Package Windows arm64 (setup.exe & portable.zip)
+        run: dart tool/package.dart windows --arch arm64 --env pre -v
+
+      - name: Upload Windows arm64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FlClash-windows-arm64
           path: ./dist
           overwrite: true
